@@ -76,6 +76,26 @@ python -m scripts.evaluate --csi-root /path/to/processed-csi \
     otf=saved_models/otf/co_train csi=saved_models/csi/co_train
 ```
 
+## Scene complexity
+
+Synthesized scenes have 1 to 25 paths by default. This is hard on purpose, to keep the model robust in challenging conditions:
+multipath is often more severe than in the ray-traced dataset. On average, a synthesized scene has 3.5 separate directions
+within 10 dB of the strongest, and a ray-traced channel 2.5 (1,500 samples each).
+
+More paths mean larger errors. Mean loss of a small model trained on the fly, with 64 beams:
+
+| Paths in the scene | 1 | 3 | 5 | 10 | 25 |
+|---|---|---|---|---|---|
+| Mean loss (dB) | 0.03 | 0.11 | 0.23 | 0.76 | 3.96 |
+
+This is one reason why the errors on synthesized scenes are somewhat higher than those reported in the paper (90th percentile
+1.61 dB, against 0.66 dB in the paper). On ray-traced channels, the model trained on CSI has 0.69 dB, close to the paper. The test
+sets and models are not the same as in the paper, so compare these numbers only roughly.
+
+You can adjust the number of paths to your environment, with `min_paths` and `max_paths` under `otf` in
+[`configs/submodules.py`](../configs/submodules.py). Fewer paths make training easier, but the model may be less robust in rich
+multipath.
+
 ## Not evaluated yet
 
 - **Real radios.** The measurements with 28 GHz radios in the paper used the paper's models. Models trained on the fly have
