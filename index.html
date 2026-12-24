@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BeamFormer: Transformer-based Beam Management for 6G Networks</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Move a phone around a room and watch BeamFormer find the strongest beam from 64 measurements. The model runs in your browser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Google+Sans:400,500,700|Noto+Sans:400,600,700&display=swap">
+<!-- Raise v after every change to a script or style, so that browsers do not mix old and new files. -->
+<link rel="stylesheet" href="style.css?v=23">
+</head>
+<body>
+<header class="band title">
+  <h1>BeamFormer: Transformer-based Beam Management for 6G Networks</h1>
+  <p class="authors"><span>Shunqiang Feng<sup>1</sup>,</span> <span>Swastik Kanjilal<sup>2</sup>,</span> <span>Kun Qian<sup>1</sup>,</span> <span>Ish Kumar Jain<sup>2</sup></span></p>
+  <p class="authors"><span><sup>1</sup>University of Virginia,</span> <span><sup>2</sup>Rensselaer Polytechnic Institute</span></p>
+  <p class="venue">MobiSys 2026</p>
+  <p class="links"><a class="button" href="https://doi.org/10.1145/3745756.3809229">Paper</a> <a class="button" href="https://github.com/Shunqiang-Feng/BeamFormer">Code</a> <a class="button" href="https://github.com/Shunqiang-Feng/BeamFormer-Dataset">Dataset</a> <a class="button" href="#demo">Live Demo</a> <a class="button" href="#array">Train Your Own</a></p>
+  <p class="badges"><img src="images/badge-available.png" width="62" height="62" alt="ACM badge: Artifacts Available" title="Artifacts Available"><img src="images/badge-functional.png" width="62" height="62" alt="ACM badge: Artifacts Evaluated – Functional" title="Artifacts Evaluated – Functional"><img src="images/badge-reproduced.png" width="62" height="62" alt="ACM badge: Results Reproduced" title="Results Reproduced"></p>
+</header>
+
+<main>
+<section class="band intro">
+  <h2>Can we find the best beam without scanning hundreds of directions?</h2>
+  <p class="lead"><b>BeamFormer</b> reconstructs the entire beam spectrum from a small number of signal strength measurements. On real 28 GHz radios, it gets within 1 dB of the optimal beam in 95% of tests.</p>
+  <div class="stats">
+    <div class="main"><b>&lt; 1 dB</b><span>loss on real radios, <br>in 95% of tests</span></div>
+    <div><b>6.7 dB</b><span>average gain over existing <br>beam management methods</span></div>
+    <div><b>1.8 ms</b><span>inference for 1,600 beams <br>on an RTX 4000 Ada GPU</span></div>
+  </div>
+</section>
+
+<section class="band demo" id="demo" aria-label="Demo">
+  <div class="card">
+  <h2 class="demo-title">Run BeamFormer in the browser</h2>
+  <p class="hint">Drag the phone, or put the pillar in its way.</p>
+  <p class="score-title"><b>Gain loss</b> (lower is better)</p>
+  <div class="score" aria-live="off">
+    <div><b id="loss">–</b><span>BeamFormer</span></div>
+    <i>vs.</i>
+    <div><b id="sweep">–</b><span>Beam sweep</span></div>
+  </div>
+
+  <div class="play">
+    <figure class="room">
+      <svg id="room" viewBox="-0.55 -0.3 9.85 7.6" role="group" aria-label="Floor plan of a room with an antenna array, a phone and a pillar"></svg>
+    </figure>
+    <div class="panel">
+      <div class="controls">
+        <fieldset><legend>Antenna array</legend><div id="arrays"></div></fieldset>
+        <fieldset><legend>Beams to measure</legend><div id="beams"></div></fieldset>
+      </div>
+      <div class="input">
+        <h2>What it measures: <span id="count2">64</span> signal strengths</h2>
+        <canvas id="bars" height="56"></canvas>
+      </div>
+      <div>
+        <h2>Beam Spectrum</h2>
+        <div class="disks">
+          <figure><canvas id="predicted" width="360" height="360"></canvas><figcaption>Predicted</figcaption></figure>
+          <figure><canvas id="truth" width="360" height="360"></canvas><figcaption>True</figcaption></figure>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p class="small demo-note">The demo runs a small version of the model. BeamFormer and Beam Sweep use the same number of beam measurements.</p>
+  <p id="status" role="status"></p>
+  </div>
+</section>
+
+<section class="band" id="how">
+  <h2>How it works</h2>
+  <p>A few measured beams give only part of the picture. A transformer fills in the rest, much like restoring the missing parts of an image.</p>
+  <figure class="wide"><img src="images/how-it-works.svg" width="744" height="292" alt="The base station measures signal strength with a few beams. Their patterns and strengths go into a transformer, which returns the whole beam spectrum with its two paths, P1 and P2; the result sets the beam." loading="lazy"></figure>
+  <h3>Inside the model</h3>
+  <figure class="wide"><img src="images/architecture.svg" width="746" height="286" alt="The Beam Generator supplies the reference beams. Beam Pattern Encoders turn reference and query beams into tokens, the Latent Beam Processor turns these into the beam spectrum, and the Beam Power Estimator sets its scale." loading="lazy"></figure>
+  <div class="ideas">
+    <div><h3>Beam Pattern Encoder</h3><p>Describes each beam by its whole pattern, side lobes included, so any array and any beam shape can be used.</p></div>
+    <div><h3>Latent Beam Processor</h3><p>A low-complexity transformer variant that exploits the sparsity of wireless channels to reduce latency.</p></div>
+    <div><h3>Beam Generator</h3><p>Learns which beams to measure together with the model, which reduces false paths in the result.</p></div>
+  </div>
+  <p class="small">Figures from the paper (CC BY 4.0).</p>
+</section>
+
+<section class="band tint" id="radios">
+  <h2>On real radios</h2>
+  <p>Zero-shot sim-to-real generalization to two 28 GHz arrays.</p>
+  <div class="photos three">
+    <figure><img src="images/array-4x4.webp" width="520" height="520" alt="Photo of the 4×4 antenna array" loading="lazy"><figcaption>Sivers 4×4 array</figcaption></figure>
+    <figure><img src="images/spectrum-4x4-measured.webp" width="520" height="520" alt="Signal by direction, measured with 200 beams" loading="lazy"><figcaption>Measured with 200 beams</figcaption></figure>
+    <figure><img src="images/spectrum-4x4-predicted.webp" width="520" height="520" alt="Signal by direction as predicted; the strongest spot is in the same place" loading="lazy"><figcaption>Predicted from 16</figcaption></figure>
+    <figure><img src="images/array-8x8.webp" width="520" height="520" alt="Photo of the 8×8 antenna array" loading="lazy"><figcaption>IBM 8×8 array</figcaption></figure>
+    <figure><img src="images/spectrum-8x8-measured.webp" width="520" height="520" alt="Signal by direction, measured with 416 beams" loading="lazy"><figcaption>Measured with 416 beams</figcaption></figure>
+    <figure><img src="images/spectrum-8x8-predicted.webp" width="520" height="520" alt="Signal by direction as predicted; the strongest spot is in the same place" loading="lazy"><figcaption>Predicted from 32</figcaption></figure>
+  </div>
+  <div class="photos">
+    <figure><img src="images/outdoor.webp" width="900" height="674" alt="Receiver on a cart and transmitter across a lawn" loading="lazy"><figcaption>Outdoors</figcaption></figure>
+    <figure><img src="images/indoor.webp" width="900" height="674" alt="Office with a blocker between receiver and transmitter, and a reflector" loading="lazy"><figcaption>Indoors, direct path blocked</figcaption></figure>
+  </div>
+  <p class="small">From the paper, with its own models (CC BY 4.0).</p>
+</section>
+
+<section class="band" id="array">
+  <h2>Train BeamFormer for your own antenna array</h2>
+  <p><b>New since the paper:</b> BeamFormer now generates synthetic wireless channels on the fly during training. The paper’s models learned from about 600,000 ray-traced samples per scenario; now you can train for a new array without collecting or downloading a dataset.</p>
+  <p>Describe your array to get its configuration, then train on your own machine.</p>
+  <div class="split">
+    <div>
+      <form id="builder">
+        <label>Shape <select id="shape"><option value="grid">Rectangle</option><option value="line">Line</option><option value="rings">Rings</option></select></label>
+        <label>Rows <input id="rows" type="number" min="1" max="32" value="8"></label>
+        <label>Columns <input id="cols" type="number" min="1" max="32" value="8"></label>
+        <label>Spacing (wavelengths) <input id="spacing" type="number" min="0.1" max="2" step="0.05" value="0.5"></label>
+        <label>Field of view (° from straight ahead) <input id="fov" type="number" min="10" max="90" step="5" value="90"></label>
+      </form>
+    </div>
+    <div class="preview">
+      <svg id="layout" role="img" aria-label="Antenna positions"></svg>
+      <p id="facts"></p>
+    </div>
+  </div>
+  <p>Paste this into <code>configs/array.py</code>, then run <code>bash scripts/train.sh</code>.</p>
+  <div class="code"><pre id="snippet"></pre><button data-copy="snippet">Copy</button></div>
+</section>
+
+<section class="band" id="start">
+  <h2>Use it on your hardware</h2>
+  <p>You supply one function: measure these beams, return the signal strengths.</p>
+  <div class="code"><pre id="usage">from beamformer import BeamFormer
+
+model = BeamFormer.from_pretrained("saved_models/otf/co_train")
+
+rss_dbm = measure(model.beams())            # your hardware: one value per beam
+result = model.predict(rss_dbm, db=True)
+
+result.best_direction                       # (theta, phi) in degrees
+result.best_weights                         # apply these to the antennas</pre><button data-copy="usage">Copy</button></div>
+</section>
+
+<section class="band tint" id="bibtex">
+  <h2>BibTeX</h2>
+  <div class="code"><pre id="cite">@inproceedings{beamformer,
+  author       = {Shunqiang Feng and
+                  Swastik Kanjilal and
+                  Kun Qian and
+                  Ish Kumar Jain},
+  title        = {BeamFormer: Transformer-based Beam Management for 6G Networks},
+  booktitle    = {Proceedings of the ACM MobiSys},
+  year         = {2026},
+}</pre><button data-copy="cite">Copy</button></div>
+</section>
+</main>
+
+<footer class="band">
+  <p class="small">Layout adapted from <a href="https://nerfies.github.io">Nerfies</a> (<a href="https://github.com/nerfies/nerfies.github.io">source</a>). Website licensed under <a rel="license" href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
+</footer>
+<script src="radio.js?v=23"></script>
+<script src="app.js?v=23"></script>
+</body>
+</html>
