@@ -6,9 +6,13 @@ strength (RSS) of 64 beams; the model reconstructs the RSS of 1,600 directions a
 It trains for **any antenna array without a dataset**: multipath channels are synthesized on the GPU
 during training. Training on ray-traced channel data (CSI), as in the paper, is supported too.
 
+> **New since the paper: on-the-fly training.** In simulation, on-the-fly and CSI training are each best in their own domain, and
+> lose little on average in the other (0.3 and 0.9 dB). Which one is better on real radios is not known yet.
+> See [what is new and how it compares](docs/otf.md).
+
 Project page with a live demo: [shunqiang-feng.github.io/BeamFormer](https://shunqiang-feng.github.io/BeamFormer/)
 
-Paper: *BeamFormer: Transformer-based Beam Management for 6G Networks*, MobiSys 2026 ([link](https://dl.acm.org/doi/10.1145/3745756.3809229))
+Paper: [*BeamFormer: Transformer-based Beam Management for 6G Networks*](https://dl.acm.org/doi/10.1145/3745756.3809229), MobiSys 2026
 
 ![Ground-truth and predicted beam spectra](figures/spectrum_grid.png)
 
@@ -119,7 +123,11 @@ bash scripts/train.sh --data csi --csi-root /path/to/csi
 | [`configs/`](configs/) `pre_train.py`, `co_train.py`, `arn.py` | Settings of each training stage |
 | [`configs/submodules.py`](configs/submodules.py) | Model size, synthesized scenes and training defaults |
 | [`beamformer/`](beamformer/) | Model, training and inference code |
-| [`docs/`](docs/) | [Training](docs/training.md) and [inference](docs/inference.md) in detail |
+| [`docs/`](docs/) | [Training](docs/training.md) and [inference](docs/inference.md) in detail; [on-the-fly training compared with CSI](docs/otf.md) |
+
+## Contact
+
+Questions and problems are welcome: email Shunqiang Feng at [shunqiang@virginia.edu](mailto:shunqiang@virginia.edu).
 
 ## License
 
