@@ -25,3 +25,5 @@ claude_plan/
 .eval_tmp_folder/
 
 logs/
+results/
+calibration/

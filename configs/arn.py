@@ -1,13 +1,16 @@
+"""Stage 3 of 3: train the Beam Power Estimator (ARN) with the Stage 2 beams."""
+
 import os
 from types import SimpleNamespace
 from configs.submodules import ARN_model, ARN_training, assumption, dataset, estimator, generator
+from configs.array import config as array_config
 
 config_name = os.path.splitext(os.path.basename(__file__))[0]
 
 config = SimpleNamespace(
-    assumption=assumption.beam64(),
-    dataset=dataset.homeoffice_communication_28g(),
-    generator=generator.parametric_generator("saved_models/co_train/generator_epoch_final.pth"),
+    assumption=assumption.from_array(array_config),
+    dataset=dataset.otf_array(array_config),
+    generator=generator.parametric_generator("saved_models/{data}/co_train/generator_epoch_final.pth"),
     arn_model=ARN_model.typical_ARN(),
 )
 

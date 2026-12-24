@@ -1,7 +1,8 @@
 import torch
+import json
+from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy.constants import c as light_speed
 from scipy.io import loadmat
 import os
 from importlib import import_module
@@ -11,111 +12,131 @@ from scipy.interpolate import griddata
 
 
 class antenna_info():
-    def __init__(self, start_freq, end_freq, freq_num, M, N, d_row, d_col, max_theta):
-        """
-            M : int - 行数量
-            N : int - 列数量
-            antenna_spacing_row: actual value
-            antenna_spacing_col: actual value
-        """
-        self.start_freq = start_freq
-        self.end_freq = end_freq
-        self.freq_num = freq_num
-        self.M = M
-        self.N = N
+    def __init__(self, layout_wavelength, max_theta):
+        """Array geometry whose coordinates are measured in wavelengths."""
+        layout = np.asarray(layout_wavelength, dtype=np.float64)
+        if layout.ndim != 2 or layout.shape[1] != 3 or layout.shape[0] < 1:
+            raise ValueError("layout_wavelength must have shape [num_antennas, 3]")
+        self.layout_wavelength = layout
+        self.num_antennas = layout.shape[0]
         self.max_theta = max_theta
 
-        self.mid_wavelen = light_speed/(0.5*(start_freq + end_freq))
-        self.freq_range = np.linspace(start_freq, end_freq, freq_num)
-
-        self.d_row = d_row
-        self.d_col = d_col
-
     def generate_angles(self, theta_steps, phi_steps):
-        # return [M, N, phi_steps, theta_steps]
+        # return [antennas, phi_steps, theta_steps]
         thetas = np.linspace(0, self.max_theta, theta_steps)
         phis = np.linspace(0, 360, phi_steps, endpoint=False)
         thetas = np.radians(thetas)
         phis = np.radians(phis)
 
-        steering_matrix = steering_vector_matrix_single_f(rows_num=self.M, cols_num=self.N,
-                    d_row=self.d_row, d_col=self.d_col, wavelength=self.mid_wavelen, thetas=thetas, phis=phis)
+        steering_matrix = steering_vector_matrix_single_f(
+            layout_wavelength=self.layout_wavelength,
+            thetas=thetas,
+            phis=phis,
+        )
         return steering_matrix
 
     def generate_toward_angles(self, thetas, phis):
-        # return [M, N, phis, thetas]
+        # return [antennas, phis, thetas]
         thetas = np.radians(thetas)
         phis = np.radians(phis)
 
-        steering_matrix = steering_vector_matrix_single_f(rows_num=self.M, cols_num=self.N,
-                    d_row=self.d_row, d_col=self.d_col, wavelength=self.mid_wavelen, thetas=thetas, phis=phis)
+        steering_matrix = steering_vector_matrix_single_f(
+            layout_wavelength=self.layout_wavelength,
+            thetas=thetas,
+            phis=phis,
+        )
         return steering_matrix
 
     def act_1st_antenna_vector(self, K):
-        mat2 = np.zeros((self.M*self.N, K), dtype=np.complex128)
+        mat2 = np.zeros((self.num_antennas, K), dtype=np.complex128)
         mat2[0, :] = 1
         return mat2
 
-    def get_af_vector(self, weights, theta_steps, phi_steps, device):
-        return calculate_antenna_factor_vector(self.M, self.N, weights, self.d_row, self.d_col, self.mid_wavelen, self.max_theta, theta_steps, phi_steps, device)
+    def get_af_vector(self, weights, theta_steps, phi_steps, device, legacy_grid=False):
+        return calculate_antenna_factor_vector(
+            self.layout_wavelength,
+            weights,
+            self.max_theta,
+            theta_steps,
+            phi_steps,
+            device,
+            legacy_grid,
+        )
 
 
-def steering_vector_matrix_single_f(rows_num, cols_num, d_row, d_col, wavelength, thetas, phis):
-
-    k = 2 * np.pi / wavelength
-
+def steering_vector_matrix_single_f(layout_wavelength, thetas, phis):
     phi_grid, theta_grid = np.meshgrid(phis, thetas, indexing='ij')
 
     direction_vectors = np.stack([
         np.sin(theta_grid) * np.cos(phi_grid),
-        np.sin(theta_grid) * np.sin(phi_grid)
-    ], axis=-1)  # shape: [360, 91, 2]
-
-    steering_matrix = np.zeros((rows_num, cols_num, len(phis), len(thetas)), dtype=complex)
-
-    for m in range(rows_num):
-        for n in range(cols_num):
-            phase_delays = -(
-                n * d_col * direction_vectors[..., 0] +
-                m * d_row * direction_vectors[..., 1]
-            )  # shape: [360, 91]
-
-            sv = np.exp(1j * k * phase_delays)
-
-            steering_matrix[m, n, :, :] = sv
-
-    return steering_matrix
+        np.sin(theta_grid) * np.sin(phi_grid),
+        np.cos(theta_grid),
+    ], axis=-1)
+    phase = -2.0 * np.pi * np.einsum(
+        "ptc,ac->apt", direction_vectors, layout_wavelength
+    )
+    return np.exp(1j * phase)
 
 
-def calculate_antenna_factor_vector(M, N, weights, d_row, d_col, lambda_, theta_max, theta_steps, phi_steps, device):
-
-    k = 2 * np.pi / lambda_
+def calculate_antenna_factor_vector(layout_wavelength, weights, theta_max, theta_steps, phi_steps, device, legacy_grid=False):
 
     if isinstance(weights, np.ndarray):
         weights = torch.tensor(weights, dtype=torch.cfloat, device=device).clone()
     else:
         weights = weights.to(device)
-    weights_torch = weights.permute(2, 0, 1)  # [K, M, N]
-
-    x = torch.arange(N, device=device) * d_col
-    y = torch.arange(M, device=device) * d_row
-    X, Y = torch.meshgrid(x, y, indexing='xy')
+    weights_torch = weights.transpose(0, 1)  # [K, antennas]
+    layout = torch.as_tensor(layout_wavelength, device=device, dtype=torch.float32)
 
     theta = torch.linspace(0, np.pi * theta_max / 180, theta_steps, device=device)
-    # Sample the periodic azimuth grid without duplicating 0 at 2*pi.
-    phi = torch.arange(phi_steps, device=device) * (2 * np.pi / phi_steps)
+    if legacy_grid:
+        # Grid of older checkpoints: azimuth 0 appears again at 2*pi.
+        phi = torch.linspace(0, 2 * np.pi, phi_steps, device=device)
+    else:
+        # Sample the periodic azimuth grid without duplicating 0 at 2*pi.
+        phi = torch.arange(phi_steps, device=device) * (2 * np.pi / phi_steps)
     theta, phi = torch.meshgrid(theta, phi, indexing='ij')  # (theta_steps, phi_steps)
 
-    kx = k * torch.sin(theta) * torch.cos(phi)
-    ky = k * torch.sin(theta) * torch.sin(phi)
+    directions = torch.stack(
+        [
+            torch.sin(theta) * torch.cos(phi),
+            torch.sin(theta) * torch.sin(phi),
+            torch.cos(theta),
+        ],
+        dim=-1,
+    )
+    phase_matrix = torch.exp(
+        1j * 2.0 * torch.pi * torch.einsum("tpc,ac->tpa", directions, layout)
+    ).to(dtype=weights_torch.dtype)
 
-    phase_matrix = torch.exp(1j * (kx[..., None, None] * X + ky[..., None, None] * Y)).to(dtype=weights_torch.dtype)  # (theta_steps, phi_steps, M, N)
-
-    AF = torch.einsum('tpmn,kmn->ktp', phase_matrix, weights_torch)  # (K, theta_steps, phi_steps)
+    AF = torch.einsum('tpa,ka->ktp', phase_matrix, weights_torch)
     AF_magnitude = torch.abs(AF)
     AF_magnitude_max = torch.amax(AF_magnitude, dim=(1, 2), keepdim=True)
     AF_magnitude_all = AF_magnitude / AF_magnitude_max
     return AF_magnitude_all, AF_magnitude_max.cpu()
+
+
+def training_record(weights_path):
+    """Config a model was trained with, from the run_config.json beside its weights, or None."""
+    run_config = Path(weights_path).parent / "run_config.json"
+    if not run_config.exists():
+        return None
+    return json.loads(run_config.read_text())["contract"]["config"]
+
+
+def weights_data_source(weights_path):
+    """``otf`` or ``csi``; None if unrecorded. Records without the field are OTF runs."""
+    record = training_record(weights_path)
+    return record and record["dataset"].get("source", "otf")
+
+
+def uses_legacy_af_grid(weights_path):
+    """Whether an estimator was trained on the array-factor grid that repeats azimuth 0 at 2*pi.
+
+    The trainer records the grid in run_config.json next to the exported weights.
+    Weights without that record predate the corrected grid.
+    """
+    record = training_record(weights_path)
+    return record is None or record["assumption"].get("legacy_af_grid", True)
 
 
 def beamform_complex_single_f_4_wg(beam_complex_rx, csi_complex, beam_complex_tx):
@@ -128,18 +149,41 @@ def beamform_complex_single_f_4_wg(beam_complex_rx, csi_complex, beam_complex_tx
     return mean_angle_spectrum
 
 
-def read_csi_file_to_torch(file_path, frequency_num=128, M_tx=16, N_tx=16, M_rx=2, N_rx=1):
+def dataset_antenna_order(layout_wavelength):
+    """Index of every layout antenna in the files of BeamFormer-Dataset.
 
+    That toolbox stores an M_tx x N_tx array column by column: the row (its z, our y) varies
+    fastest, then the column (its y, our x). ``rectangular_layout(M_tx, N_tx)`` lists rows first.
+    """
+    layout = np.round(np.asarray(layout_wavelength, dtype=np.float64), 6)
+    x, y, z = layout.T
+    if len(np.unique(x)) * len(np.unique(y)) != len(layout) or len(np.unique(layout, axis=0)) != len(layout) or np.ptp(z):
+        raise ValueError("BeamFormer-Dataset files hold rectangular arrays, but the configured layout is not one; "
+                         "store the CSI of other arrays as 'csi_data', with the antennas in the order of the layout")
+    return np.argsort(np.lexsort((y, x)))
+
+
+def read_csi_file_to_torch(file_path, layout_wavelength=None):
+    """CSI [subcarriers, rx, tx] with the BS antennas in the order of the layout (default: 16x16).
+
+    ``csi`` is the output of BeamFormer-Dataset; ``csi_data`` is already in the order of the layout.
+    """
+    if layout_wavelength is None:
+        from configs.array import rectangular_layout
+        layout_wavelength = rectangular_layout(16, 16)
     mat = loadmat(file_path)
-    if 'csi' in mat:
-        csi_mat = mat['csi']
-        csi_mat = torch.from_numpy(csi_mat).reshape((frequency_num, N_rx, M_rx, N_tx, M_tx)).permute(0, 2, 1, 4, 3).flatten(start_dim=1, end_dim=2).flatten(start_dim=2, end_dim=3)
-    elif 'csi_data' in mat:
-        # Already shaped (freq, rx, tx_flat), e.g. (128, 2, 256)
-        csi_mat = torch.from_numpy(mat['csi_data'])
-    else:
+    name = next((name for name in ("csi", "csi_data") if name in mat), None)
+    if name is None:
         raise KeyError(f"Neither 'csi' nor 'csi_data' found in {file_path}. Keys: {list(mat.keys())}")
-    return csi_mat.to(dtype=torch.complex128)
+    csi = mat[name]
+    if csi.ndim == 2:
+        csi = csi[:, None]  # MATLAB drops the axis of a single receive antenna
+    if csi.ndim != 3 or csi.shape[-1] != len(layout_wavelength):
+        raise ValueError(f"{file_path} has shape {csi.shape}, but the configured BS array has {len(layout_wavelength)} "
+                         "antennas; describe the array of the CSI in configs/array.py")
+    if name == "csi":
+        csi = csi[..., dataset_antenna_order(layout_wavelength)]
+    return torch.from_numpy(csi).to(dtype=torch.complex64)
 
 
 def scale_in_last_dim(torch_vector):

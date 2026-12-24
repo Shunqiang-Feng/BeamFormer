@@ -4,7 +4,7 @@ from beamformer.train import Trainer as Trainer_basic
 import torch
 from beamformer.utils import count_parameters, scale_in_last_dim, load_config
 from beamformer.modules import get_scheduler_by_type, AmplitudeRecoveryNetwork
-from beamformer.dataset import load_data_process
+from beamformer.dataset import add_data_arguments, load_data_process, on_the_fly_dataset, select_data_source
 from beamformer.weight_generator import transform_weights
 
 
@@ -25,8 +25,7 @@ class Trainer(Trainer_basic):
 
         
 
-        sample_rss = dp.generate_sample_rss(csi, weights_out)
-        query_rss = dp.generate_query_rss(csi)
+        sample_rss, query_rss = self._training_rss(weights_out, csi)
 
         scale = torch.max(sample_rss, dim=1, keepdim=True).values
         sample_rss /= scale
@@ -59,7 +58,15 @@ class Trainer(Trainer_basic):
             arn_model.parameters(), lr=self.config.training.learning_rate, weight_decay=0.01
         )
 
-        total_steps = self.config.training.epochs * len(self.train_dataloader) / self.config.training.gpu_num
+        is_otf = self.train_csi is None
+        self.train_dataloader = torch.utils.data.DataLoader(
+            on_the_fly_dataset(self.config.dataset.samples_per_epoch) if is_otf else self.train_csi,
+            batch_size=self.config.training.batch_size,
+            shuffle=True,
+            num_workers=0 if is_otf else self.config.training.num_workers,
+            drop_last=True,
+        )
+        total_steps = self.config.training.epochs * len(self.train_dataloader) / self.accelerator.num_processes
         warmup_steps = int(self.config.training.warmup_ratio * total_steps)
 
         scheduler = get_scheduler_by_type(
@@ -74,13 +81,15 @@ class Trainer(Trainer_basic):
             self.train_dataloader, arn_model, optimizer
         )
 
-        dp = load_data_process(self.config, device=self.device)
+        dp = self.dp = load_data_process(self.config, device=self.device)
 
         for epoch in range(self.config.training.epochs):
-            for batch_idx, (csi, _) in enumerate(train_dataloader):
+            for batch_idx, batch in enumerate(train_dataloader):
+                csi = None if is_otf else self._csi_to_device(batch[0])
+                batch_size = batch.shape[0] if is_otf else csi.shape[0]
 
-                z_dim = self.config.assumption.sample_num * self.config.dataset.M * self.config.dataset.N
-                z = torch.randn(self.config.training.batch_size, z_dim).to(self.device)
+                z_dim = self.config.assumption.sample_num * self.config.dataset.num_antennas
+                z = torch.randn(batch_size, z_dim, device=self.device)
                 
                 loss = self._forward_pass_and_loss(csi, generator, arn_model, dp, z)
                 optimizer.zero_grad()
@@ -102,6 +111,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Training Script with Config Support")
     parser.add_argument("--config", type=str, default=None, 
                         help="name of config file under configs")
+    add_data_arguments(parser)
+    parser.add_argument("--pretrained-generator", help="stage-2 generator weights, e.g. from the other data source")
 
     args = parser.parse_args()
 
@@ -110,6 +121,7 @@ if __name__ == "__main__":
     print(f"You're using config: {config_name}")
 
     config = load_config(config_name)  # loads from configs/<config_name>.py
+    select_data_source(config, args.data, args.csi_root, generator=args.pretrained_generator)
 
     # Assuming you have a Trainer class defined elsewhere
     trainer = Trainer(config)

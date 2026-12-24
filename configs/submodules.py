@@ -1,12 +1,13 @@
+"""Building blocks and their defaults, shared by all configs. Most users never edit this file."""
+
 from types import SimpleNamespace
 import os
 import copy
-from scipy.constants import c as light_speed
 
 
 class assumption:
     @staticmethod
-    def beam64():
+    def beam64(legacy_af_grid=False):
         """Reference beam sampling and beam spectrum resolution settings."""
         config = SimpleNamespace(
             sample_num=64,                   # number of reference beams swept at the base station
@@ -14,43 +15,56 @@ class assumption:
             angle_steps_phi=80,              # azimuth bins of the output beam spectrum (φ ∈ [0°, 360°))
             array_factor_steps_theta=16,     # elevation bins for array-factor (beam pattern) encoding
             array_factor_steps_phi=64,       # azimuth bins for array-factor encoding → 1024-dim AF vector
+            legacy_af_grid=legacy_af_grid,   # True only for estimators trained before the 0°/360° duplicate was removed
         )
         config.angle_spectrum_length = config.angle_steps_theta * config.angle_steps_phi  # total query beams (1600)
+        return config
+
+    @staticmethod
+    def from_array(array_config):
+        """The default resolution with the number of beams set in configs/array.py."""
+        config = assumption.beam64()
+        config.sample_num = getattr(array_config, "num_beams", config.sample_num)
         return config
 
 
 class dataset:
     @staticmethod
-    def homeoffice_communication_28g(add_noise=False, snr_min=None):
-        """28 GHz indoor home-office dataset with a 16×16 Tx URA and 2×1 Rx array."""
-        DATA_FOLDER = "./csi-dataset"
+    def otf_array(array_config):
+        """Training data for a wavelength-normalized BS array: OTF scenes or CSI files of that array."""
+        layout = tuple(tuple(position) for position in array_config.bs_array_layout_wavelength)
+        if not layout or any(len(position) != 3 for position in layout):
+            raise ValueError("bs_array_layout_wavelength must have shape [antennas, 3]")
         ds = SimpleNamespace(
-            name='homeoffice_communication_28g',
-            train_data_path=f"{DATA_FOLDER}/homeoffice-communication-28G-csi/t16x16_r2x1_train",
-            test_data_path=f"{DATA_FOLDER}/homeoffice-communication-28G-csi/t16x16_r2x1_test_small",
-            mode="rx_act1",          # steer Tx array; Rx uses a single activated element (quasi-omni)
-            freq_num=128,            # OFDM sub-carriers; RSS is averaged across sub-carriers to suppress fast fading
-            start_freq=27.90964e9,
-            end_freq=27.94012e9,
-            M_tx=16,                 # Tx URA rows (256 elements total)
-            N_tx=16,                 # Tx URA columns
-            M_rx=2,                  # Rx array rows
-            N_rx=1,                  # Rx array columns
-            max_theta=90,            # maximum elevation angle of the beam spectrum
-            add_noise=add_noise,     # whether to add simulated thermal noise to CSI
-            snr_min=snr_min,         # SNR floor (dB) when add_noise=True
+            name='otf_array',
+            source="otf",            # "otf" or "csi"; --data overrides
+            csi_root=None,           # CSI dataset; --csi-root, then $BF_CSI_ROOT override
+            add_noise=False,         # CSI training only: add thermal noise to the training CSI
+            snr_min=None,            # SNR (dB) of that noise; None = 290 K thermal noise floor
+            samples_per_epoch=900_881,  # OTF epoch = training split of the simulated CSI dataset; CSI uses its own size
+            bs_array_layout_wavelength=layout,
+            num_antennas=len(layout),
+            num_subcarriers=array_config.num_subcarriers,
+            subcarrier_spacing_hz=getattr(array_config, "subcarrier_spacing_hz", None),  # optional, see configs/array.py
+            max_theta=getattr(array_config, "max_theta", 90),  # maximum elevation angle of the beam spectrum
+            otf=SimpleNamespace(
+                min_paths=1,
+                max_paths=25,
+                amplitude_floor_db=-50.0,
+                # Each scene's path-length spread is log-uniform in [min, max] range bins
+                # (c / bandwidth): from fully coherent paths to num_subcarriers bins (max None).
+                spread_bins_min=0.03,
+                spread_bins_max=None,
+            ),
         )
-        if ds.mode == "rx_act1":
-            ds.M = ds.M_tx
-            ds.N = ds.N_tx
-        else:
-            ds.M = ds.M_rx
-            ds.N = ds.N_rx
-        mid_freq = 27.925e9
-        ds.d_row = 0.5 * light_speed / mid_freq   # half-wavelength row spacing (m)
-        ds.d_col = 0.5 * light_speed / mid_freq   # half-wavelength column spacing (m)
-        ds.subcarrier_spacing = (ds.end_freq - ds.start_freq) / (ds.freq_num - 1)  # Δf for noise power computation
         return ds
+
+    @staticmethod
+    def homeoffice_communication_28g(add_noise=False, snr_min=None):
+        """The 16x16 array of the published models, whatever configs/array.py describes."""
+        from configs.array import rectangular_layout
+        return dataset.otf_array(SimpleNamespace(
+            bs_array_layout_wavelength=rectangular_layout(16, 16), num_subcarriers=128))
 
 
 class estimator:
@@ -82,32 +96,66 @@ class estimator:
 
 class generator:
     @staticmethod
-    def parametric_generator(generator_pretrained_model=None):
+    def random():
+        """Random full-array phase beams regenerated for every training batch."""
+        return SimpleNamespace(
+            name="random",
+            type="random",
+            phase_constraint=False,
+        )
+
+    @staticmethod
+    def parametric_generator(generator_pretrained_model=None, phase_only=True):
         """Beam Generator: learnable module that optimizes reference beam weight vectors end-to-end."""
         return SimpleNamespace(
             name='PARAM',
             type='PARAM',
             generator_pretrained_model=generator_pretrained_model,
+            phase_only=phase_only,    # learn phases with every antenna on; False also learns to switch antennas off.
+                                      # Pretrained weights bring their own mode.
             phase_constraint=False,   # phase quantization constraint for hardware-limited phased arrays
         )
 
 
 class training:
     @staticmethod
+    def pre_defined(local_config_name):
+        """Train only the estimator with freshly sampled random beams."""
+        config = training.co_train(local_config_name)
+        config.scheme = "pre-defined"
+        config.random_seed = 10042  # distinct from stages 2 and 3
+        return config
+
+    @staticmethod
     def co_train(local_config_name):
         """Co-training config for the Beam Pattern Encoder, Latent Beam Processor, and Beam Generator."""
         return SimpleNamespace(
-            batch_size=120,          # per-GPU batch size (effective batch = 120 × 4 GPUs = 480)
+            batch_size=120,          # per-GPU batch size (global batch = batch_size × launched processes)
+            global_batch=None,       # if set, overrides batch_size with global_batch / launched processes
             warmup_ratio=0.05,       # fraction of steps for linear LR warm-up
             learning_rate=1e-5,      # default LR (overridden per module below)
             lr_generator=1e-4,       # higher LR for the Beam Generator (trained from scratch in stage 2)
             lr_estimator=1e-5,       # LR for the Beam Pattern Encoder + Latent Beam Processor
-            random_seed=42,
-            model_save_path=os.path.join("saved_models", local_config_name),
-            epochs=30,               # co-training epochs (stage 2 of the three-stage training scheme)
+            random_seed=42,          # plus the GPU rank; stages use distinct seeds so none replays another's scenes
+            model_save_path=os.path.join("saved_models", "{data}", local_config_name),  # run directory; {data} = otf or csi
+            epochs=30,               # Stage 2 joint Generator + Estimator training
+            total_steps=None,        # LR-schedule length; None = epochs × samples_per_epoch / global batch
+            budget_hours=None,       # stop (and finish) after this much training time; None = no limit
+            precision="bf16",        # estimator trunk autocast; "fp32" for GPUs without bf16. RSS, output head and loss stay float32
             scheme='co-train',       # selects the joint generator+estimator optimization code path
-            num_workers=0,
-            gpu_num=4,               # number of GPUs for distributed training via HuggingFace Accelerate
+            num_workers=6,           # CSI loader processes per GPU; OTF loads nothing
+            log_every=50,            # optimizer steps between train.jsonl records
+            checkpoint_every_hours=1.0,
+            keep_checkpoints=2,      # recovery checkpoints kept; full-validation and final ones are never pruned
+            val_every_hours=1.0,     # fixed OTF scenes (+ simulated subset when sim_val_root is set)
+            full_val_every_hours=24.0,  # full simulated split with per-sample errors, kept checkpoint
+            val_samples=4096,        # fixed OTF validation scenes from val_seed
+            val_seed=20260917,
+            val_batch_size=None,     # None = batch_size
+            sim_val_root=None,       # BeamFormer-Dataset root (shards/) or a directory of .mat files; CSI training defaults to csi_root's own split
+            sim_val_split="validation",
+            sim_val_samples=4096,    # hourly simulated subset; the full split is evaluated daily
+            val_num_workers=8,
         )
 
 
@@ -133,10 +181,9 @@ class ARN_training:
             batch_size=400,          # larger batch than co-training; ARN is lightweight and converges quickly
             warmup_ratio=0.05,
             learning_rate=1e-5,
-            random_seed=42,
-            model_save_path=os.path.join("ARN_saved_models", config_name),
+            random_seed=20042,       # distinct from stages 1 and 2
+            model_save_path=os.path.join("ARN_saved_models", "{data}", config_name),
             epochs=10,               # stage-3 training epochs
-            num_workers=0,
-            gpu_num=4,
+            num_workers=6,           # CSI loader processes per GPU; OTF loads nothing
         )
         return config

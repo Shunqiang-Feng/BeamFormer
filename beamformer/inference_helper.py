@@ -12,7 +12,7 @@ import torch
 from beamformer.dataset import load_data_process
 from beamformer.modules import AmplitudeRecoveryNetwork, FastTransformerModel
 from beamformer.weight_generator import ParametricGenerator, transform_weights
-from beamformer.utils import count_parameters
+from beamformer.utils import count_parameters, uses_legacy_af_grid
 
 
 class InferenceHelper:
@@ -25,6 +25,7 @@ class InferenceHelper:
         self.setting = setting
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.dp = load_data_process(setting, device=self.device)
+        self.dp.set_legacy_af_grid(uses_legacy_af_grid(setting.estimator.estimator_pretrained_model))
         self.generator = self._load_generator()
         self.estimator = self._load_estimator()
         self.arn_model = self._load_arn()
@@ -32,7 +33,7 @@ class InferenceHelper:
     def _load_generator(self):
         setting = self.setting
         ds = setting.dataset
-        generator = ParametricGenerator(setting.assumption.sample_num, ds.M, ds.N)
+        generator = ParametricGenerator(setting.assumption.sample_num, ds.num_antennas)
         if setting.generator.generator_pretrained_model:
             generator.load_state_dict(
                 torch.load(setting.generator.generator_pretrained_model,
@@ -87,13 +88,16 @@ class InferenceHelper:
             query_rss:       [angle_spectrum_length]  ground-truth angle spectrum (normalized)
             query_rss_pred:  [angle_spectrum_length]  predicted angle spectrum
             scale:           scalar, the normalization factor
-            weights:         [1, sample_num, M, N] beam weights used
+            weights:         [1, sample_num, antennas] beam weights used
         """
         csi = csi_tensor.to(self.device)
         batch_size = csi.shape[0]
 
-        z = torch.randn(batch_size, self.setting.assumption.sample_num *
-                        self.setting.dataset.M * self.setting.dataset.N).to(self.device)
+        z = torch.randn(
+            batch_size,
+            self.setting.assumption.sample_num * self.setting.dataset.num_antennas,
+            device=self.device,
+        )
         raw_weights = self.generator(z)
         weights, _ = transform_weights(raw_weights)
 
@@ -113,7 +117,7 @@ class InferenceHelper:
 
         Args:
             sample_rss_input: [sample_num] tensor, already normalized (max = 1)
-            weights:          [1, sample_num, M, N] beam weights (for positional encoding)
+            weights:          [1, sample_num, antennas] beam weights
 
         Returns:
             query_rss_pred: [angle_spectrum_length] predicted angle spectrum

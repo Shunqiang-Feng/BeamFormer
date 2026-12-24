@@ -1,4 +1,5 @@
 import torch,math
+from contextlib import nullcontext
 from .utils import *
 import torch.nn as nn
 import torch.nn.functional as F
@@ -46,6 +47,10 @@ def get_scheduler_by_type(optimizer, warmup_steps, total_steps, num_cycles=0.5, 
 
 
 class TransformerModel(nn.Module):
+    # Set to torch.bfloat16 to run the embeddings and Perceiver trunk under
+    # autocast; the output head and spectrum scaling always stay float32.
+    amp_dtype = None
+
     # def __init__(self, dim, num_encoder_layers, num_decoder_layers, nhead, dim_feedforward, transformer_type):
     def __init__(self, estimator_config):
         # For Transformer: dim, num_encoder_layers, num_decoder_layers, nhead, dim_feedforward, transformer_type
@@ -87,17 +92,25 @@ class TransformerModel(nn.Module):
                     init.zeros_(m.bias)
 
     def forward(self, sample_rss, sample_pos_enc, query_pos_enc):
-        
-        sample_rss_embedding = self.rss_bembedding(sample_rss.unsqueeze(-1)) 
-        encoder_input = sample_rss_embedding + self.positional_encoding(sample_pos_enc)
+        """Position encodings may have batch size 1 when every scene shares
+        the same beams; they are encoded once and broadcast."""
+        batch_size = sample_rss.shape[0]
+        autocast = (
+            torch.autocast(sample_rss.device.type, dtype=self.amp_dtype)
+            if self.amp_dtype is not None
+            else nullcontext()
+        )
+        with autocast:
+            sample_rss_embedding = self.rss_bembedding(sample_rss.unsqueeze(-1))
+            encoder_input = sample_rss_embedding + self.positional_encoding(sample_pos_enc)
 
-        decoder_input = self.positional_encoding(query_pos_enc)
-        if self.perceiver_io_flag:
-            output = self.transformer(encoder_input, queries = decoder_input)  
-        else:  
-            raise ValueError("Not Our Model")
-        output = self.output_layer(output).squeeze(-1)
-        
+            decoder_input = self.positional_encoding(query_pos_enc).expand(batch_size, -1, -1)
+            if self.perceiver_io_flag:
+                output = self.transformer(encoder_input, queries = decoder_input)
+            else:
+                raise ValueError("Not Our Model")
+        output = self.output_layer(output.float()).squeeze(-1)
+
         return scale_in_last_dim(output)
 
 class FastTransformerModel(TransformerModel):
