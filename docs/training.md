@@ -112,7 +112,8 @@ Run the same command again to continue.
 - To stop cleanly, create a file named `STOP` in the run directory, e.g. `saved_models/otf/co_train/STOP`. The run
   saves at the next step and exits. Delete the file before continuing.
 - Stage 3 cannot be resumed. Move its unfinished folder, `ARN_saved_models/<data>/arn`, away first.
-- `run_config.json` records the settings, the code and the number of GPUs. A run with different ones is refused:
+- `run_config.json` records the settings, the code, the pretrained weights (as a hash) and the number of GPUs, but no paths, so
+  you can share it with the weights. A run with different ones is refused:
   move the old `saved_models/<data>` and `ARN_saved_models/<data>` away to start again.
 - A finished stage has a `FINISHED.json`. Check that file in your own scripts, because `accelerate launch` does not
   pass on the exit code of a stopped run.

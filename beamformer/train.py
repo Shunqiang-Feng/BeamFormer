@@ -344,9 +344,18 @@ class Trainer:
         config = namespace_to_dict(copy.deepcopy(self.config))
         for field in OPERATIONAL_FIELDS:
             config["training"].pop(field, None)
-        config["dataset"].pop("csi_root", None)  # may move; the fingerprint pins its samples
+        # run_config.json is shared with the weights, so it holds no paths, which may name users or machines.
+        # Fingerprints pin the datasets, and hashes the pretrained weights.
+        config["dataset"].pop("csi_root", None)
+        for field in ("sim_val_root", "model_save_path"):
+            config["training"].pop(field, None)
+        pretrained = {}
+        for section in ("estimator", "generator"):
+            path = config[section].pop(f"{section}_pretrained_model", None)
+            pretrained[section] = sha256_file(path) if path else None
         contract = {"config": config, "world_size": self.world_size, "global_batch": self.global_batch,
                     "total_steps": self.total_steps, "code_sha256": code_sha256(),
+                    "pretrained_sha256": pretrained,
                     "train_csi_fingerprint": self.train_csi.fingerprint if self.train_csi else None,
                     "sim_val_fingerprint": self.sim_val.fingerprint if self.sim_val else None}
         # Round-trip so tuples compare equal to the lists read back from run_config.json.

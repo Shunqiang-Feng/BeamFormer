@@ -127,6 +127,28 @@ class ResumeTests(unittest.TestCase):
             # Operational settings may change.
             self.assertEqual(run(tiny_config(path, log_every=3)), 0)
 
+    def test_run_files_hold_no_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            write_sim_root(root / "csi")
+            (root / "mat").mkdir()
+            for i in range(4):
+                savemat(root / f"mat/{i}.mat", {"csi": np.ones((128, 2, 256), np.complex64)})
+            self.assertEqual(run(tiny_config(root / "pre", rows=16, cols=16, scheme="pre-defined", epochs=1)), 0)
+            for name, sim in (("shards", "csi"), ("files", "mat")):
+                config = csi_config(root / name, root / "csi", epochs=1, sim_val_root=str(root / sim))
+                weights = str(root / "pre/estimator_epoch_final.pth")
+                self.assertEqual(run(select_data_source(config, "csi", estimator=weights)), 0)
+                for path in (root / name).rglob("*"):
+                    if path.is_file():
+                        self.assertNotIn(str(root).encode(), path.read_bytes(), path.name)
+            # Other weights at the same path are another run.
+            torch.save({}, weights)
+            trainer = Trainer(config)
+            trainer.initialize_estimator = lambda: TransformerModel(config.estimator)
+            with self.assertRaisesRegex(ValueError, "pretrained_sha256"):
+                trainer.train()
+
     def test_foreign_folder_is_refused(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "old"
