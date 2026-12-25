@@ -15,9 +15,10 @@ const db = value => 10 * Math.log10(value);
 // ---------------------------------------------------------------- playground
 const ARRAYS = [["16×16", "16x16"], ["8×8", "8x8"], ["Rings", "rings"]];
 const COUNTS = [64, 32];
+const SIZES = { "16x16-64": 35.5 };   // MB to download; the other models have 13.6
 const state = { array: "16x16", count: 64, phone: { x: 6.3, y: 5.1 }, pillar: { x: 3.4, y: 1.5 } };
 const cache = {};
-let current = null, scene = null, shown = null, ready = null, busy = false, dirty = true;
+let current = null, shown = null, ready = null, busy = false, dirty = true;
 
 const modelName = () => `${state.array}-${state.count}`;
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim();
@@ -43,7 +44,10 @@ function choices(box, options, key) {
 choices("arrays", ARRAYS, "array");
 choices("beams", COUNTS.map(n => [n, n]), "count");
 
-async function choose() {
+// Nothing is downloaded before the first click on the start button.
+let started = false, wanted = null, turn = 0, worker = null;   // wanted: the model on show or loading; turn: the newest load
+
+function choose() {
   for (const b of $("arrays").children) b.setAttribute("aria-pressed", b.dataset.value === state.array);
   for (const b of $("beams").children) {
     b.setAttribute("aria-pressed", +b.dataset.value === state.count);
@@ -51,52 +55,84 @@ async function choose() {
   }
   $("count2").textContent = state.count;
   const name = modelName();
+  $("begin").textContent = `Start demo (${SIZES[name] ?? 13.6} MB)`;
+  if (started && name !== wanted) load(name);
+}
+$("begin").onclick = () => { started = true; load(modelName()); };
+
+async function load(name) {
+  const mine = ++turn;
+  wanted = name;
+  clear();
+  $("begin").hidden = true;
+  $("status").textContent = "Loading the model";
   try {
+    if (!worker) startWorker();
+    worker.postMessage({ turn: mine });   // stops the download of the model before
     if (!cache[name]) {
       const response = await fetch(`${MODELS}${name}.json`);
       if (!response.ok) throw new Error(response.status);
       const m = await response.json();
       const directions = m.phis.flatMap(phi => m.thetas.map(theta => vector(theta, phi)));
+      // Everything here comes from the file: the choice on the page may have changed during the download.
       cache[name] = { ...m, name, directions, beams: weightedBeams(m.phase, m.gain),
-                      all: pointingBeams(m.array, directions), even: pointingBeams(m.array, evenDirections(state.count)) };
+                      all: pointingBeams(m.array, directions), even: pointingBeams(m.array, evenDirections(m.phase.length)) };
     }
-  } catch {
-    $("status").textContent = location.protocol === "file:"
-      ? "The model cannot load from a local file. Run “python -m http.server” in this folder and open http://localhost:8000."
-      : "The model could not be loaded. Check your connection and reload the page.";
-    return;
-  }
-  if (name !== modelName()) return;
-  current = cache[name]; ready = null; shown = null; busy = false;
-  worker.postMessage({ load: name, url: `${MODELS}${name}.onnx` });
-  dirty = true;
+  } catch { if (mine === turn) fail(); return; }
+  if (mine !== turn) return;
+  current = cache[name]; dirty = true;
+  worker.postMessage({ turn: mine, url: `${MODELS}${name}.onnx` });
 }
 
-const worker = new Worker("worker.js" + VERSION);
-worker.onerror = () => { $("status").textContent = "The model could not start in this browser."; };
-worker.onmessage = ({ data }) => {
-  if (data.error) $("status").textContent = "The model could not be loaded. Check your connection and reload the page.";
-  else if (data.progress) $("status").textContent = `Loading the model: ${(data.progress / 1e6).toFixed(1)}${data.total ? ` of ${(data.total / 1e6).toFixed(1)}` : ""} MB`;
-  else if (data.ready) {
-    if (data.ready === modelName()) { ready = data.ready; $("status").textContent = ""; dirty = true; }
-  } else if (ready && busy && data.id === busy.id) {
-    shown = { ...busy, spectrum: data.spectrum };
-    busy = false; draw();
-  }
-};
+// No result of the model before may stay on the page.
+function clear() {
+  current = ready = shown = null; busy = false; dirty = true;
+  for (const id of ["loss", "sweep"]) { $(id).textContent = "–"; $(id).className = ""; }
+  for (const id of ["bars", "predicted", "truth"]) $(id).getContext("2d").clearRect(0, 0, $(id).width, $(id).height);
+  lobe.removeAttribute("d");
+  $("demo").classList.add("empty");
+}
+
+function fail(message = "The model could not be loaded. Check your connection.") {
+  turn++; wanted = null; started = false;
+  worker?.terminate(); worker = null;
+  clear();
+  $("status").textContent = location.protocol === "file:"
+    ? "The model cannot load from a local file. Run “python -m http.server” in this folder and open http://localhost:8000."
+    : message;
+  $("begin").hidden = false;
+}
+
+function startWorker() {
+  worker = new Worker("worker.js" + VERSION);
+  worker.onerror = () => fail("The model could not start in this browser.");
+  worker.onmessage = ({ data }) => {
+    if (data.turn !== turn) return;
+    if (data.error) fail();
+    else if (data.progress) $("status").textContent = `Loading the model: ${(data.progress / 1e6).toFixed(1)}${data.total ? ` of ${(data.total / 1e6).toFixed(1)}` : ""} MB`;
+    else if (data.ready) { ready = true; $("status").textContent = ""; dirty = true; }
+    else if (busy && data.id === busy.id) {
+      shown = { ...busy, spectrum: data.spectrum };
+      busy = false; draw();
+    }
+  };
+}
 
 let id = 0;
 function step() {
   // One scene at a time; the newest position wins.
-  if (dirty && current && !busy) {
+  if (dirty && !busy) {
     dirty = false;
-    const paths = tracePaths(state.phone, state.pillar);
-    scene = { model: current, paths, rss: measure(current.beams, current.array, paths), phone: { ...state.phone } };
-    if (ready) {
-      const top = Math.max(...scene.rss);
-      busy = { ...scene, id: ++id, truth: measure(current.all, current.array, paths), sweep: Math.max(...measure(current.even, current.array, paths)) };
-      worker.postMessage({ id, rss: Float32Array.from(scene.rss, v => v / top) });
-    } else drawBars(scene.rss);
+    const paths = tracePaths(state.phone, state.pillar), phone = { ...state.phone };
+    if (!ready) drawRays({ paths, phone }, null);
+    if (current) {
+      const rss = measure(current.beams, current.array, paths);
+      if (ready) {
+        const top = Math.max(...rss);
+        busy = { model: current, paths, rss, phone, id: ++id, truth: measure(current.all, current.array, paths), sweep: Math.max(...measure(current.even, current.array, paths)) };
+        worker.postMessage({ turn, id, rss: Float32Array.from(rss, v => v / top) });
+      } else drawBars(rss);
+    }
   }
   requestAnimationFrame(step);
 }
@@ -222,6 +258,7 @@ function drawDisk(canvas, values, model, index) {
 
 function draw() {
   const { model, truth, spectrum, rss, sweep } = shown;
+  $("demo").classList.remove("empty");
   let index = 0, best = 0;
   for (let i = 1; i < spectrum.length; i++) { if (spectrum[i] > spectrum[index]) index = i; if (truth[i] > truth[best]) best = i; }
   drawBars(rss);
@@ -251,10 +288,25 @@ function rings(spacing) {
   return out;
 }
 function build() {
-  const shape = $("shape").value, number = (id, low, high) => Math.max(low, Math.min(high, +$(id).value || low));
+  const shape = $("shape").value;
   $("rows").parentElement.hidden = shape !== "grid"; $("cols").parentElement.hidden = shape === "rings";
-  const rows = shape === "grid" ? Math.round(number("rows", 1, 32)) : 1, cols = Math.round(number("cols", 1, 32));
-  const spacing = number("spacing", .1, 2), fov = number("fov", 10, 90);
+  // A value that is not allowed gives an error and no configuration, never a corrected value.
+  const problems = [];
+  for (const [id, name, whole] of [["rows", "Rows", true], ["cols", "Columns", true], ["spacing", "Spacing"], ["fov", "Field of view"]]) {
+    const input = $(id), value = input.valueAsNumber;
+    const wrong = !input.parentElement.hidden && !(value >= +input.min && value <= +input.max && (!whole || Number.isInteger(value)));
+    input.setAttribute("aria-invalid", wrong);
+    if (wrong) problems.push(`${name} must be a ${whole ? "whole " : ""}number from ${input.min} to ${input.max}.`);
+  }
+  $("invalid").textContent = problems.join(" ");
+  $("copy-config").disabled = problems.length > 0;
+  if (problems.length) {
+    $("layout").replaceChildren(); $("facts").hidden = true;
+    $("snippet").textContent = "# Correct the values above to get a configuration.";
+    return;
+  }
+  const rows = shape === "grid" ? $("rows").valueAsNumber : 1, cols = $("cols").valueAsNumber;
+  const spacing = $("spacing").valueAsNumber, fov = $("fov").valueAsNumber;
   const points = shape === "rings" ? rings(spacing) : Array.from({ length: rows * cols }, (_, i) => [(i % cols) * spacing, Math.floor(i / cols) * spacing]);
   const xs = points.map(p => p[0]), ys = points.map(p => p[1]), wide = Math.max(...xs) - Math.min(...xs), high = Math.max(...ys) - Math.min(...ys);
   const svg = $("layout"), span = Math.max(wide, high, 1), pad = span * .08 + .1;

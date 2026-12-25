@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Google+Sans:400,500,700|Noto+Sans:400,600,700&display=swap">
 <!-- Raise v after every change to a script or style, so that browsers do not mix old and new files. -->
-<link rel="stylesheet" href="style.css?v=23">
+<link rel="stylesheet" href="style.css?v=24">
 </head>
 <body>
 <header class="band title">
@@ -31,7 +31,7 @@
   </div>
 </section>
 
-<section class="band demo" id="demo" aria-label="Demo">
+<section class="band demo empty" id="demo" aria-label="Demo">
   <div class="card">
   <h2 class="demo-title">Run BeamFormer in the browser</h2>
   <p class="hint">Drag the phone, or put the pillar in its way.</p>
@@ -45,6 +45,7 @@
   <div class="play">
     <figure class="room">
       <svg id="room" viewBox="-0.55 -0.3 9.85 7.6" role="group" aria-label="Floor plan of a room with an antenna array, a phone and a pillar"></svg>
+      <div class="start"><p id="status" role="status"></p><button id="begin" class="button" type="button">Start demo</button></div>
     </figure>
     <div class="panel">
       <div class="controls">
@@ -66,7 +67,6 @@
   </div>
 
   <p class="small demo-note">The demo runs a small version of the model. BeamFormer and Beam Sweep use the same number of beam measurements.</p>
-  <p id="status" role="status"></p>
   </div>
 </section>
 
@@ -115,6 +115,7 @@
         <label>Spacing (wavelengths) <input id="spacing" type="number" min="0.1" max="2" step="0.05" value="0.5"></label>
         <label>Field of view (° from straight ahead) <input id="fov" type="number" min="10" max="90" step="5" value="90"></label>
       </form>
+      <p id="invalid" role="alert"></p>
     </div>
     <div class="preview">
       <svg id="layout" role="img" aria-label="Antenna positions"></svg>
@@ -122,7 +123,7 @@
     </div>
   </div>
   <p>Paste this into <code>configs/array.py</code>, then run <code>bash scripts/train.sh</code>.</p>
-  <div class="code"><pre id="snippet"></pre><button data-copy="snippet">Copy</button></div>
+  <div class="code"><pre id="snippet"></pre><button id="copy-config" data-copy="snippet">Copy</button></div>
 </section>
 
 <section class="band" id="start">
@@ -156,7 +157,7 @@ result.best_weights                         # apply these to the antennas</pre><
 <footer class="band">
   <p class="small">Layout adapted from <a href="https://nerfies.github.io">Nerfies</a> (<a href="https://github.com/nerfies/nerfies.github.io">source</a>). Website licensed under <a rel="license" href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
 </footer>
-<script src="radio.js?v=23"></script>
-<script src="app.js?v=23"></script>
+<script src="radio.js?v=24"></script>
+<script src="app.js?v=24"></script>
 </body>
 </html>
